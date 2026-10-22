@@ -21,11 +21,13 @@ package libnet
 
 import (
 	"fmt"
+	"net/netip"
 	"time"
 
 	v1 "kubevirt.io/api/core/v1"
 
 	"kubevirt.io/kubevirt/tests/console"
+	"kubevirt.io/kubevirt/tests/flags"
 )
 
 func InterfaceExists(vmi *v1.VirtualMachineInstance, interfaceName string) error {
@@ -34,6 +36,42 @@ func InterfaceExists(vmi *v1.VirtualMachineInstance, interfaceName string) error
 	if err := console.RunCommand(vmi, cmdCheck, timeout); err != nil {
 		return fmt.Errorf("could not check interface: interface %s was not found in the VMI %s: %w", interfaceName, vmi.Name, err)
 	}
+	return nil
+}
+
+// EnsureGuestIPv6FromVMIStatus configures IPv6 addresses from VMI status on the guest when
+// conformance runs with a primary network binding plugin (e.g. l2bridge on a UDN). OVN IPAM
+// assigns IPv6 on the pod netdev; managedTap bridges L2 but does not deliver those addresses
+// via DHCPv6/SLAAC, so the guest must be configured explicitly for dataplane checks.
+func EnsureGuestIPv6FromVMIStatus(vmi *v1.VirtualMachineInstance) error {
+	if flags.PrimaryNetworkBindingPlugin == "" {
+		return nil
+	}
+	if len(vmi.Status.Interfaces) == 0 {
+		return fmt.Errorf("VMI %s has no interface status", vmi.Name)
+	}
+
+	interfaceName := vmi.Status.Interfaces[0].InterfaceName
+	if interfaceName == "" {
+		interfaceName = "eth0"
+	}
+
+	const addrAddTimeout = 5 * time.Second
+	for _, ipStr := range vmi.Status.Interfaces[0].IPs {
+		ip, err := netip.ParseAddr(ipStr)
+		if err != nil || !ip.Is6() || ip.IsLinkLocalUnicast() {
+			continue
+		}
+		cidr := ipStr + "/64"
+		setStaticIPCmd := fmt.Sprintf(
+			"ip -6 addr show dev %s | grep -q '%s/' || ip addr add %s dev %s\n",
+			interfaceName, ipStr, cidr, interfaceName,
+		)
+		if err := console.RunCommand(vmi, setStaticIPCmd, addrAddTimeout); err != nil {
+			return fmt.Errorf("could not configure address %s for interface %s on VMI %s: %w", cidr, interfaceName, vmi.Name, err)
+		}
+	}
+
 	return nil
 }
 

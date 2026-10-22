@@ -162,6 +162,7 @@ var _ = Describe(SIG("Services", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			inboundVMI = libwait.WaitUntilVMIReady(inboundVMI, console.LoginToFedora)
+			Expect(libnet.EnsureGuestIPv6FromVMIStatus(inboundVMI)).To(Succeed())
 		})
 
 		Context("with a service matching the vmi exposed", func() {
